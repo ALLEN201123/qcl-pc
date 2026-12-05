@@ -8,7 +8,7 @@
 
 import { ANNOUNCEMENTS } from '../mock.js';
 import { state, currentAccount, currentInstance, loadInstances, notify, setCurrentInstance } from '../store.js';
-import { SkinViewer, createSteveSkin } from '../skin.js';
+import { SkinViewer } from '../skin.js';
 import { html, raw, setHTML, toast, promptDialog, openModal, confirmDialog } from '../ui.js';
 import { call } from '../bridge.js';
 import { icon } from '../icons.js';
@@ -66,9 +66,12 @@ export const homePage = {
             <canvas class="skinview__canvas" id="skin-canvas"></canvas>
             <div class="skinview__name" id="skin-name">默认皮肤 · Steve</div>
             <div class="skinview__toolbar">
+              <button class="btn btn--ghost btn--sm" id="skin-anim" type="button">动作</button>
               <button class="btn btn--ghost btn--sm" id="skin-reset" type="button">复位视角</button>
               <button class="btn btn--ghost btn--sm" id="skin-reload" type="button">重新加载皮肤</button>
             </div>
+            <!-- ★ 动作面板：11 个程序化动作 + 4 条模型内置片段（对齐安卓 1.6.6） -->
+            <div class="skinview__anims" id="skin-anims" hidden></div>
             <div class="skinview__hint" id="skin-hint">拖动旋转 · 滚轮缩放 · 双击复位</div>
           </div>
         </div>
@@ -296,7 +299,33 @@ export const homePage = {
       }
 
       if (!used && acct) {
-        skinSource = acct.skinFile || acct.avatar ? '账号皮肤读取失败，已用默认 Steve' : '默认皮肤 · Steve';
+        /**
+         * ★★★ 2026-12-06 修（用户实测「皮肤栏写读取失败，但人物明明是自己的皮肤」）
+         *
+         * 旧判据只看 `used`（`setSkinFromDataUrl` 的返回值）。
+         * 但皮肤可能已经从别的路径生效了（披风流程、上一次会话的缓存、
+         * `useDefaultSkin` 之后又被覆盖），这时 `used` 仍是 false
+         * ⇒ 文案谎报「读取失败」，而画面明明是对的。
+         *
+         * ⇒ 改成看**渲染器的真实状态**：
+         *   viewer 已经加载完模型、且有贴图 ⇒ 就是成功，不再报错。
+         */
+        /**
+         * 判据用 `texture`（贴图真的有了）而不是 `ready`：
+         * `ready` 只在 `_refreshCurrentModel()` 走到末尾才置 true，
+         * 而该函数有多条提前 return 的路径（模型加载失败、gltf 缺失等），
+         * 皮肤已经贴上但 ready 仍是 false ⇒ 会误报「读取失败」。
+         */
+        const viewerHasSkin = !!(viewer && viewer.texture);
+        if (viewerHasSkin) {
+          skinSource = acct.skinFile
+            ? `${acct.name} 的自定义皮肤`
+            : `${acct.name} 的账号皮肤`;
+        } else {
+          skinSource = acct.skinFile || acct.avatar
+            ? '账号皮肤读取失败，已用默认 Steve'
+            : '默认皮肤 · Steve';
+        }
       }
 
       /**
@@ -352,9 +381,21 @@ export const homePage = {
     const resetBtn = mount.querySelector('#skin-reset');
     if (resetBtn)
       resetBtn.addEventListener('click', () => {
-        viewer.yaw = -20;
-        viewer.pitch = 5;
-        viewer.zoom = 1;
+        /**
+         * ★★★ 2026-12-06 修（用户实测「点了复位视角屁用没有」）
+         *
+         * 原来这里写的是：
+         *   viewer.yaw = -20; viewer.pitch = 5; viewer.zoom = 1;
+         * 但 SkinViewer 根本没有 yaw / pitch / zoom 这三个字段 ——
+         * 真实字段名是 rotationY / rotationX / scale。
+         * 于是赋值全落到了三个新属性上，渲染器完全不知道，
+         * 相机一动没动，只是弹了个「已复位视角」的提示。
+         *
+         * ⇒ 直接调渲染器自己的 resetView()，它同时会 _updateCamera()。
+         */
+        if (viewer && typeof viewer.resetView === 'function') {
+          viewer.resetView();
+        }
         toast('已复位视角', 'ok', 1500);
       });
     const reloadBtn = mount.querySelector('#skin-reload');
@@ -367,6 +408,77 @@ export const homePage = {
     // 首次进入 5 秒后淡出提示
     const hint = mount.querySelector('#skin-hint');
     if (hint) setTimeout(() => (hint.style.opacity = '0'), 5000);
+
+    /* ---------------- 动作面板（11 个程序化动作 + 4 条内置片段） ---------------- */
+
+    /**
+     * 对齐安卓 1.6.6：手机上「长按或双指点击人物」打开动作面板。
+     * PC 上改用工具栏「动作」按钮切换面板 —— 鼠标没有长按语义，
+     * 右键太隐蔽（用户不知道有这功能）。
+     *
+     * 当前选中的动作记在 localStorage，刷新后保持。
+     */
+    const ANIM_KEY = 'qcl.skin.animation';
+    const animBtn = mount.querySelector('#skin-anim');
+    const animsEl = mount.querySelector('#skin-anims');
+
+    const renderAnimPanel = () => {
+      if (!animsEl) return;
+      const list = viewer.animations;
+      const current = viewer.animation;
+      animsEl.innerHTML = list
+        .map(
+          (a) =>
+            `<button class="skinview__anim${a.id === current ? ' is-active' : ''}" ` +
+            `data-anim="${a.id}" type="button" title="${a.nameEn}">${a.nameZh}</button>`
+        )
+        .join('');
+    };
+
+    if (animBtn && animsEl) {
+      const toggleAnimPanel = () => {
+        animsEl.hidden = !animsEl.hidden;
+        if (!animsEl.hidden) renderAnimPanel();
+      };
+      animBtn.addEventListener('click', toggleAnimPanel);
+
+      /**
+       * ★★★ 2026-12-06 用户要求：**移除长按/右键打开面板**，改成「动作」按钮常驻。
+       *
+       * 原因：长按在鼠标上不自然（容易误触拖拽），而且用户明确说不要。
+       * 面板入口只留工具栏那个常驻按钮（CSS 已改成 opacity: 1）。
+       * 面板打开时点击外部区域会自动收起，避免挡着人物。
+       */
+      const closeAnimPanel = (e) => {
+        if (!animsEl || animsEl.hidden) return;
+        if (animsEl.contains(e.target) || animBtn.contains(e.target)) return;
+        animsEl.hidden = true;
+      };
+      document.addEventListener('pointerdown', closeAnimPanel);
+
+      animsEl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-anim]');
+        if (!btn) return;
+        const id = btn.getAttribute('data-anim');
+        viewer.setAnimation(id);
+        try {
+          localStorage.setItem(ANIM_KEY, id);
+        } catch (err) {
+          /* 隐私模式忽略 */
+        }
+        Array.from(animsEl.children).forEach((el) =>
+          el.classList.toggle('is-active', el === btn)
+        );
+      });
+    }
+
+    // 恢复上次选的动作（default 待机）
+    try {
+      const saved = localStorage.getItem(ANIM_KEY);
+      if (saved) viewer.setAnimation(saved);
+    } catch (err) {
+      /* 忽略 */
+    }
 
     /* ---------------- 导入整合包（照 HMCL 的 modpack 导入） ---------------- */
 

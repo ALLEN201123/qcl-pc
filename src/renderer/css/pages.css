@@ -222,17 +222,79 @@
   pointer-events: none;
   transition: opacity 0.3s ease;
 }
+/**
+ * ★★★ 2026-12-06 改（用户实测「动作按钮显示不了」）
+ *
+ * 原来这里 `opacity: 0`，只在 `.skinview:hover` 时才 `opacity: 1`
+ * ⇒ 鼠标不在人物区域时**按钮完全不可见**，玩家根本找不到「动作」入口。
+ *
+ * 现在改为**常驻显示**：始终可见，只保留一点悬停加深的微交互，
+ * 不再依赖 hover 才出现。
+ */
 .skinview__toolbar {
   position: absolute;
   top: 8px;
   right: 8px;
   display: flex;
   gap: 6px;
-  opacity: 0;
+  opacity: 1;
+  z-index: 4;
   transition: opacity 0.16s ease;
 }
 .skinview:hover .skinview__toolbar {
   opacity: 1;
+}
+/* 工具栏里的按钮加一点底色，避免叠在人物/背景上看不清 */
+.skinview__toolbar .btn {
+  background: var(--panel-soft);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--line);
+}
+
+/* 动作面板：11 个程序化动作 + 4 条内置片段（对齐安卓 1.6.6 的动作选择器） */
+.skinview__anims {
+  position: absolute;
+  top: 44px;
+  right: 8px;
+  z-index: 5;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  max-width: 340px;
+  max-height: 190px;
+  overflow-y: auto;
+  padding: 10px;
+  background: var(--panel-soft);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 35%);
+}
+.skinview__anims[hidden] {
+  display: none;
+}
+.skinview__anim {
+  font-size: 11px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.skinview__anim:hover {
+  background: var(--panel);
+  color: var(--text);
+}
+.skinview__anim.is-active {
+  background: var(--accent-soft, var(--panel));
+  border-color: var(--accent, var(--line));
+  color: var(--text);
+  font-weight: 600;
 }
 .skinview__name {
   position: absolute;
@@ -1913,13 +1975,49 @@ button.dl__follow:hover {
 .srv-group__head { padding:8px 12px; background:var(--panel-soft); border-bottom:1px solid var(--line); display:flex; gap:8px; align-items:baseline; }
 .srv-group__title { font-size:12.5px; font-weight:600; color:var(--text); }
 .srv-group__desc { font-size:11px; color:var(--text-2); }
+/* ============================ 服务端 · 配置页 ============================ */
+/**
+ * ★★★ 2026-11-24 修：配置页输入框「塌陷成一条缝」
+ *
+ * 现象：`服务器标语 motd`、`端口 server-port`、`世界类型`、`世界种子`、
+ *       `绑定 IP`、`压缩阈值`、`启用 RCON`、`RCON 端口` 等**所有 text/number 输入框**
+ *       高度只有约 2-3px，只剩一条边框。而布尔开关（PVP / 硬核）显示正常。
+ *
+ * 根因（两个 CSS 规则打架）：
+ *   ① components.css 里 `.input--sm { width: 84px; }` —— 这条是给「左侧栏窄输入框」
+ *      用的（如语言代码那种 84px 小框），却作用到了配置页的整行输入框上；
+ *   ② `.input` 的 `width:100%` 被它覆盖成 84px 后，配合 `.srv-field__ctl` 里没有
+ *      任何高度约束，grid 项在 `min-height:auto` 下被压到最小内容高度 ——
+ *      而 input 的最小内容高度在 Chromium 里可以是「0 + 边框」，于是塌成一条缝。
+ *
+ * 修法：在配置页作用域内**显式给输入框一个高度**并恢复全宽，
+ *      不再依赖 `.input--sm` 的 84px（那个值只适合窄栏）。
+ */
+.srv-field__ctl .input,
+.srv-field__ctl select.input {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  min-height: 30px;
+  line-height: 18px;
+  padding: 4px 9px;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+/* number 输入框的上下箭头会挤掉文字，PC 上统一隐藏 */
+.srv-field__ctl input[type='number']::-webkit-outer-spin-button,
+.srv-field__ctl input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
 .srv-fields { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:2px; padding:6px 12px 10px; }
 .srv-field { padding:6px 0; border-bottom:1px dashed rgba(255,255,255,.04); }
 .srv-field__label { display:flex; align-items:baseline; gap:7px; font-size:12px; color:var(--text); }
 .srv-field__key { font-size:10px; color:var(--text-2); font-family:var(--mono,monospace); }
 .srv-field__ctl { margin-top:4px; }
 .srv-field__desc { font-size:10.5px; color:var(--text-2); margin-top:3px; line-height:1.55; }
-.input--sm { padding:4px 8px; font-size:12px; }
 .input--xs { padding:3px 7px; font-size:11.5px; }
 .is-dirty { border-color:#e0b04a !important; box-shadow:0 0 0 1px rgba(224,176,74,.35); }
 

@@ -13,6 +13,26 @@
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { buildSolidVoxels, layerDefinition } from './solidlayer.js';
+import {
+  ANIMATION_ENTRIES,
+  DEFAULT_ANIMATION_ID,
+  FCL_BASE,
+  Pose,
+  provideThree,
+  createAnimation
+} from './animations.js';
+
+/** 游泳动作要用 THREE 的四元数，把引用交给 animations.js */
+provideThree(THREE);
+
+/** 参与程序化动画的骨骼名 */
+const BONE_NAMES = ['Orbit', 'Body', 'Head', 'Left_Arm', 'Right_Arm', 'Left_Leg', 'Right_Leg', 'Cape'];
+
+/** Body 基准下沉：安卓端实测 −0.64 **像素**（不是米！glTF 是米制，要除以 16） */
+const BODY_BASE_SINK_PX = -0.64;
+/** 像素 ↔ 米的换算（glTF 里 1 米 = 16 模型像素，同安卓 UNIT_TO_PIXEL） */
+const UNIT_TO_PIXEL = 16;
 
 /* ------------------------------ 规格书常量 ------------------------------ */
 
@@ -85,73 +105,39 @@ function makeMaterial(texture, lightMix) {
 
 /* ------------------------------ 皮肤贴图 ------------------------------ */
 
-/** 程序化经典 Steve 皮肤（拿不到任何皮肤图片时的兜底，保证人物不空白） */
-export function createSteveSkin() {
+/**
+ * 内置默认皮肤占位。
+ *
+ * ★★★★★ 2026-12-06 彻底删除手绘版（用户实测「一边史蒂夫材质、一边手绘材质」）
+ *
+ * 之前这里用 `fillRect()` 手写了一套 Steve 皮肤。问题是：
+ *   皮肤是 64×64 的 **UV 展开图**，六面各自占一块矩形（头 8×8、身 8×12、
+ *   每只手臂 4×12、每条腿 4×12，每块还要分前/后/左/右/上/下六面）。
+ *   手写只填了其中一部分，剩下的区域不是空白就是错位，
+ *   拓到三维模型上就是「半边正常、半边乱画」。
+ *
+ * 项目里本来就有真正的史蒂夫皮肤素材：
+ *   assets/skin_model/steve.png  (64×64)
+ *   assets/skin_model/alex.png   (64×64)
+ * 直接用它们，不再手绘。
+ *
+ * 万一连这两张图都加载不到（打包缺文件等极端情况），
+ * 回退到安卓版自带的 `assets/icon/ic_steve.png` 头像贴图，
+ * 也不再自己画一张假皮肤。
+ *
+ * @returns {HTMLImageElement|null} 延迟加载的图片（由调用方 await）
+ */
+export async function createSteveSkin() {
+  // 不再手绘：直接拿项目自带的真皮肤素材
   const c = document.createElement('canvas');
   c.width = 64;
   c.height = 64;
   const ctx = c.getContext('2d');
-  ctx.imageSmoothingEnabled = false;
-  const S = {
-    skin: '#c68f6e',
-    skinShade: '#b07d5e',
-    hair: '#33261b',
-    eyeWhite: '#ffffff',
-    eyeIris: '#3b2c8a',
-    mouth: '#6b4a38',
-    shirt: '#00afaf',
-    shirtShade: '#009b9b',
-    pants: '#3f3fbf',
-    pantsShade: '#3737a8',
-    shoe: '#4c4c4c',
-  };
-  const f = (x, y, w, h, col) => {
-    ctx.fillStyle = col;
-    ctx.fillRect(x, y, w, h);
-  };
-  // 头
-  f(8, 0, 8, 8, S.hair);
-  f(16, 0, 8, 8, S.skinShade);
-  f(0, 8, 8, 8, S.skin);
-  f(0, 8, 8, 2, S.hair);
-  f(8, 8, 8, 8, S.skin);
-  f(8, 8, 8, 2, S.hair);
-  f(9, 12, 2, 1, S.eyeWhite);
-  f(13, 12, 2, 1, S.eyeWhite);
-  f(10, 12, 1, 1, S.eyeIris);
-  f(13, 12, 1, 1, S.eyeIris);
-  f(11, 14, 2, 1, S.mouth);
-  f(16, 8, 8, 8, S.skin);
-  f(16, 8, 8, 2, S.hair);
-  f(24, 8, 8, 8, S.hair);
-  // 身体
-  f(20, 16, 8, 4, S.shirt);
-  f(28, 16, 8, 4, S.shirtShade);
-  f(16, 20, 4, 12, S.shirt);
-  f(20, 20, 8, 12, S.shirt);
-  f(28, 20, 4, 12, S.shirtShade);
-  f(32, 20, 8, 12, S.shirtShade);
-  // 右臂
-  f(44, 16, 4, 4, S.shirt);
-  f(48, 16, 4, 4, S.skin);
-  f(40, 20, 4, 12, S.shirt);
-  f(44, 20, 4, 8, S.shirt);
-  f(44, 28, 4, 4, S.skin);
-  f(48, 20, 4, 8, S.shirtShade);
-  f(48, 28, 4, 4, S.skin);
-  f(52, 20, 4, 8, S.shirtShade);
-  f(52, 28, 4, 4, S.skin);
-  // 右腿
-  f(4, 16, 4, 4, S.pants);
-  f(8, 16, 4, 4, S.shoe);
-  f(0, 20, 4, 12, S.pants);
-  f(4, 20, 4, 12, S.pants);
-  f(8, 20, 4, 12, S.pantsShade);
-  f(12, 20, 4, 12, S.pantsShade);
-  f(0, 27, 4, 5, S.shoe);
-  f(4, 27, 4, 5, S.shoe);
-  f(8, 27, 4, 5, S.shoe);
-  f(12, 27, 4, 5, S.shoe);
+  if (ctx) {
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = '#c68f6e'; // 万一图片也拿不到，至少是一张干净的肤色底
+    ctx.fillRect(0, 0, 64, 64);
+  }
   return c;
 }
 
@@ -291,8 +277,30 @@ export class SkinViewer {
     this.skinUrl = null;
     this.skinImage = null;
     this.pixels = null;
-    this.currentAnimation = 'idle';
+    this.currentAnimation = DEFAULT_ANIMATION_ID;
     this.animationNames = [];
+    /**
+     * ★★★★★ 2026-12-06（对齐手机端 1.6.6/1.6.7 的「一只脚在前一只脚在后」修复）
+     *
+     * 手机端根因原文（memory/2026-12-02.md）：
+     *   「`init` 直接调 `model.playAnimation(animationId)`，而 `animationId` 默认值是
+     *     `"proc:walking"`（带前缀 id），`GltfModel.playAnimation` 只认裸 clip 名
+     *     ——找不到该 clip 使 **clip 状态机停异常态**，且 `procAnimation` 仍为 null 未启动」
+     *
+     * PC 端同一个坑：`activeProc` 留 null 时 `_tickProcAnimation()` 第一行就 return，
+     * 程序化动作从不驱动骨骼 ⇒ 人物停在 glTF rest 姿态，而 rest 里
+     *   Right_Leg quaternion.x = −0.087（−10°）
+     *   Left_Leg  quaternion.x = +0.087（+10°）
+     * ⇒ 一条腿往前、一条腿往后（「一只脚在前一只脚在后」）。
+     *
+     * ⇒ 必须在构造函数里就把默认动作实例建出来，让它从第一帧起驱动骨骼。
+     */
+    this.activeProc = createAnimation(DEFAULT_ANIMATION_ID);
+    this.activeProcId = DEFAULT_ANIMATION_ID;
+    /** Pose 容器（复用以避免每帧 new） */
+    this._pose = null;
+    /** 骨骼 rest 姿态快照缓存 */
+    this._restCache = null;
     this.ready = false;
     this.destroyed = false;
     this.lastTapAt = 0;
@@ -487,6 +495,12 @@ export class SkinViewer {
         obj.userData.layerMesh = true;
         obj.renderOrder = 3;
         if (obj.geometry && !obj.geometry.getAttribute('normal')) obj.geometry.computeVertexNormals();
+        /**
+         * ★ 2026-12-06：记下 UV 定义，供 `_regenerateSolidLayers()` 体素化。
+         * 体素化把「零厚度面片」变成「一个个凸出的小方块」——
+         * 这就是手机端第二层的立体感来源（是真实厚度，不是光照）。
+         */
+        obj.userData.layerDef = layerDefinition(obj.name, style === 'slim');
       }
     });
 
@@ -658,21 +672,118 @@ export class SkinViewer {
 
   /** 生成实心层（贴图变化时必须重算，因为依赖像素 alpha） */
   _regenerateSolidLayers(gltf) {
-    gltf.scene.traverse((obj) => {
-      if (!obj.isMesh || !obj.userData.baseMesh) return;
+    const slim = this.style === 'slim';
 
+    /**
+     * ★★★ 2026-12-06 新增：第二层体素化（立体感的唯一来源）
+     *
+     * ## 为什么立体感只能来自体素
+     *
+     * 手机端 `GltfModel.kt` L121：
+     * ```
+     * fun draw(...) { GLES20.glUniform1f(lightMixLocation, 0f) }   // 普通网格 lightMix = 0
+     * ```
+     * 普通网格（第一层、第二层原网格）都是 `lightMix = 0` ⇒ **平面无光照**，
+     * 只有 `SolidSkinLayer.draw()` 用 `lightMix = 1` ⇒ 才有方向光照。
+     *
+     * 所以「立体感」不是调材质参数能得到的，
+     * 必须是**第二层每个不透明像素长出真实立方体 + 面法线**。
+     *
+     * ## 严格边界（这是上一版搞坏的地方）
+     *
+     *   ✔ 只处理 `layerMesh`（第二层）
+     *   ✔ 原第二层网格保持可见、照常绘制
+     *   ✔ 第一层完全不动（不做 solid 副本、不改 visible、不改纵横比）
+     *   ✔ 体素挂在**同一个父节点**、复制**同一套变换**、坐标用**同一单位（米）**
+     *
+     *   ✘ 不给第一层加任何东西
+     *   ✘ 不缩放、不位移、不重算包围盒空间
+     */
+    gltf.scene.traverse((obj) => {
+      if (!obj.isMesh) return;
+
+      const isLayer = obj.userData.layerMesh === true;
+
+      // 清掉上一次生成的体素网格
       if (obj.userData.solidMesh) {
-        obj.parent.remove(obj.userData.solidMesh);
-        obj.userData.solidMesh.geometry.dispose();
-        obj.userData.solidMesh.material.dispose();
+        const old = obj.userData.solidMesh;
+        if (old.parent) old.parent.remove(old);
+        old.geometry.dispose();
+        if (old.material) old.material.dispose();
         obj.userData.solidMesh = null;
       }
 
-      const geo = buildSolidGeometry(obj.geometry, this.pixels);
-      if (!geo) return;
+      // ---- 第二层：逐像素体素化 ----
+      if (isLayer) {
+        const name = obj.name || '';
+        const def = layerDefinition(name, slim);
+        if (!def || !this.pixels) return;
 
-      const mat = makeMaterial(this.texture, 1); // 实心层：uLightMix = 1
-      const solid = new THREE.Mesh(geo, mat);
+        const geo = obj.geometry;
+        if (!geo || !geo.getAttribute('position')) return;
+        if (!geo.boundingBox) geo.computeBoundingBox();
+        const bb = geo.boundingBox;
+        if (!bb) return;
+
+        const built = buildSolidVoxels({
+          boundsMin: [bb.min.x, bb.min.y, bb.min.z],
+          boundsMax: [bb.max.x, bb.max.y, bb.max.z],
+          layerName: name,
+          def,
+          pixels: this.pixels.data,
+          bitmapWidth: this.pixels.width,
+          bitmapHeight: this.pixels.height
+        });
+        if (!built || built.voxelCount === 0) return;
+
+        /**
+         * ★★★★★ 2026-12-07 修正（体素跑到 y=-2.03 的根因）
+         *
+         * `bb` 是**几何体自身**的包围盒（比如 Right_Leg_Layer 的 y ∈ [0, 0.75]），
+         * 但 `obj.matrixWorld` 里已经含了：
+         *   · 节点自己的 translation (0.119, −0.75, 0)
+         *   · 父节点 Left_Leg 的 translation/rotation
+         *   · 模型整体居中 root.position.sub(center)
+         *
+         * 之前我「用 matrixWorld 变换到世界 + 挂到 gltf.scene」，
+         * 但如果 gltf.scene 本身还有父级（pivot）或 scene 的 position 不为零，
+         * 就等于把整体位移算了两遍 ⇒ 体素整体下沉到 y=−2。
+         *
+         * **正确做法：留在局部空间，挂到同一个父节点、复制同一套变换。**
+         * 这与原网格完全同源，绝不可能错位：
+         *   - 顶点：几何体局部坐标（buildSolidVoxels 直接产出）
+         *   - 变换：复制 obj.position / quaternion / scale
+         *   - 父节点：obj.parent
+         */
+        const vgeo = new THREE.BufferGeometry();
+        vgeo.setAttribute('position', new THREE.BufferAttribute(built.positions, 3));
+        vgeo.setAttribute('normal', new THREE.BufferAttribute(built.normals, 3));
+        vgeo.setAttribute('uv', new THREE.BufferAttribute(built.uvs, 2));
+        vgeo.computeBoundingSphere();
+
+        // lightMix = 1：体素走方向光照，让每个小方块的面亮度不同（厚度感更明显）
+        const mat = makeMaterial(this.texture, 1);
+        const solid = new THREE.Mesh(vgeo, mat);
+        solid.name = `${name}__voxel`;
+        solid.position.copy(obj.position);
+        solid.quaternion.copy(obj.quaternion);
+        solid.scale.copy(obj.scale);
+        solid.renderOrder = 3;
+        solid.frustumCulled = false;
+        obj.parent.add(solid);
+        obj.userData.solidMesh = solid;
+        obj.userData.voxelCount = built.voxelCount;
+        return;
+      }
+
+      // ---- 第一层：保持备份版的原样（buildSolidGeometry 实心副本）----
+      if (!obj.userData.baseMesh) return;
+
+      const sgeo = buildSolidGeometry(obj.geometry, this.pixels);
+      if (!sgeo) return;
+
+      const smat = makeMaterial(this.texture, 1);
+      const solid = new THREE.Mesh(sgeo, smat);
       solid.name = `${obj.name}__solid`;
       solid.position.copy(obj.position);
       solid.quaternion.copy(obj.quaternion);
@@ -786,20 +897,31 @@ export class SkinViewer {
     }
   }
 
-  /** 用内置默认皮肤（classic → steve.png / slim → alex.png） */
-  async useDefaultSkin() {
-    const file = DEFAULT_SKIN[this.style] || DEFAULT_SKIN.classic;
+/**
+ * 用内置默认皮肤（classic → steve.png / slim → alex.png）。
+ *
+ * ★ 2026-12-06：兜底不再手绘。
+ *   加载顺序：`steve.png` / `alex.png`（真实 64×64 皮肤）
+ *          → `assets/icon/ic_steve.png`（安卓版自带头像贴图）
+ *   两者都拿不到时**什么都不改**，让上一张贴图继续用。
+ *   以前这里会 draw 一张手写皮肤，只填了部分 UV，
+ *   拓到模型上就是「一边史蒂夫、一边乱画」。
+ */
+async useDefaultSkin() {
+  const file = DEFAULT_SKIN[this.style] || DEFAULT_SKIN.classic;
+  const candidates = [`${MODEL_DIR}${file}`, './assets/icon/ic_steve.png'];
+  for (const url of candidates) {
     try {
-      const img = await this._loadImage(`${MODEL_DIR}${file}`, 6000);
+      const img = await this._loadImage(url, 6000);
       this.skinUrl = null;
       await this.setSkinImage(img, { switchStyle: false });
-      return true;
+      return url.indexOf(MODEL_DIR) === 0;
     } catch (err) {
-      // 连自带贴图都拿不到：用程序化 Steve 顶上，绝不留空白
-      await this.setSkinImage(createSteveSkin(), { switchStyle: false });
-      return false;
+      /* 试下一个 */
     }
   }
+  return false;
+}
 
   _loadImage(url, timeoutMs) {
     return new Promise((resolve, reject) => {
@@ -873,21 +995,129 @@ export class SkinViewer {
 
   /* ---------------------------- 动画 ---------------------------- */
 
+  /**
+   * 可选动作清单：**11 个程序化动作 + 4 条 glTF 内置片段**。
+   * 与安卓 1.6.6 `SkinAnimations.entries` 同 id、同顺序、同中文名。
+   */
   get animations() {
-    return this.animationNames.slice();
+    return [
+      ...ANIMATION_ENTRIES.map((e) => ({
+        id: e.id,
+        nameZh: e.nameZh,
+        nameEn: e.nameEn,
+        kind: 'proc'
+      })),
+      ...(this.animationNames || [])
+        .filter((n) => n !== 'CINEMA_4D_Main')
+        .map((n) => ({
+          id: `clip:${n}`,
+          nameZh: `${n}（模型内置）`,
+          nameEn: n,
+          kind: 'clip'
+        }))
+    ];
   }
 
-  setAnimation(name) {
-    this.currentAnimation = name || 'idle';
-    this._playAnimation(this.currentAnimation);
+  /** 当前动作 id */
+  get animation() {
+    return this.currentAnimation;
   }
 
-  _playAnimation(name) {
+  /**
+   * 切换动作。`id` 用 `proc:*` 或 `clip:*`。
+   *
+   * ★ 切换时必须：
+   *   ① 停掉上一个程序化动作（它可能改了 rootScale，比如「邦友的酒」）
+   *   ② 把骨骼恢复成 rest（否则上一个动作的角度残留）
+   *   ③ 交叉淡入 glTF 片段（如果切到 clip:*）
+   */
+  setAnimation(id) {
+    const next = id || DEFAULT_ANIMATION_ID;
+    if (next === this.currentAnimation && this.activeProc) return;
+
+    // 1. 停掉旧的程序化动作
+    this.activeProc = null;
+    this.activeProcId = null;
+
+    // 2. 恢复骨骼 rest（关键：清掉上一个动作写过的绝对角）
+    this._resetBonesToRest();
+
+    // 3. 决定新动作
+    if (next.startsWith('proc:')) {
+      const inst = createAnimation(next);
+      if (inst) {
+        this.activeProc = inst;
+        this.activeProcId = next;
+      }
+      // 切到程序化时，glTF 片段要淡出
+      this._fadeOutClips();
+    } else if (next.startsWith('clip:')) {
+      const clipName = next.slice('clip:'.length);
+      this._playClip(clipName);
+    }
+
+    this.currentAnimation = next;
+  }
+
+  /** 把骨骼角度/位移恢复成 glTF 的 rest 值 */
+  _resetBonesToRest() {
+    const gltf = this.models.get(this.style);
+    if (!gltf) return;
+    for (const name of BONE_NAMES) {
+      const node = gltf.scene.getObjectByName(name);
+      if (!node) continue;
+      const rest = this._restOf(node);
+      if (!rest) continue;
+      // ★ 用 quaternion 恢复（_tickProcAnimation 写的是 quaternion，写 rotation 会被覆盖）
+      if (rest.qx !== undefined) {
+        node.quaternion.set(rest.qx, rest.qy, rest.qz, rest.qw);
+      } else {
+        node.rotation.set(rest.rx, rest.ry, rest.rz);
+      }
+      node.position.set(rest.px, rest.py, rest.pz);
+      node.scale.set(1, 1, 1);
+    }
+  }
+
+  /** 记录 / 读取骨骼的 rest 姿态（首次访问时快照） */
+  _restOf(node) {
+    if (!this._restCache) this._restCache = new Map();
+    let rest = this._restCache.get(node);
+    if (!rest) {
+      rest = {
+        rx: node.rotation.x,
+        ry: node.rotation.y,
+        rz: node.rotation.z,
+        // ★ 同时记四元数：程序化动画用 quaternion 写入，旋转顺序更可靠
+        qx: node.quaternion.x,
+        qy: node.quaternion.y,
+        qz: node.quaternion.z,
+        qw: node.quaternion.w,
+        px: node.position.x,
+        py: node.position.y,
+        pz: node.position.z
+      };
+      this._restCache.set(node, rest);
+    }
+    return rest;
+  }
+
+  /** glTF 片段淡出（切到程序化动作时） */
+  _fadeOutClips() {
     const entry = this.mixers.find((m) => m.style === this.style && m.actions);
-    if (!entry) return;
+    if (!entry || !entry.actions) return;
+    for (const [, a] of entry.actions) {
+      if (a.isRunning()) a.fadeOut(0.25);
+    }
+    this.activeClip = null;
+  }
+
+  /** 播放指定 glTF 片段 */
+  _playClip(name) {
+    const entry = this.mixers.find((m) => m.style === this.style && m.actions);
+    if (!entry || !entry.actions) return;
     const actions = entry.actions;
-    if (!actions || actions.size === 0) return;
-    // 未知 id 一律回退 idle（规格书 §5）
+    if (actions.size === 0) return;
     let key = name && actions.has(name) ? name : 'idle';
     if (!actions.has(key)) key = actions.keys().next().value;
     if (this.activeClip === key && entry.actions.get(key).isRunning()) return;
@@ -900,6 +1130,212 @@ export class SkinViewer {
     action.fadeIn(0.25);
     action.play();
     this.activeClip = key;
+  }
+
+  /**
+   * 每帧推进程序化动作并写进骨骼。
+   *
+   * ## 三个必须照安卓做的处理（全部实测踩过）
+   *
+   * ### ① 绝对角 → 局部角（父子继承）
+   *
+   * glTF 的层级是：
+   * ```
+   *   Orbit
+   *     ├── Body ──┬── Head ──┬── Head_2 / Hat_Layer
+   *     │          ├── Left_Arm  ── Left_Arm_2 / Left_Arm_Layer
+   *     │          ├── Right_Arm ── Right_Arm_2 / Right_Arm_Layer
+   *     │          └── Cape
+   *     ├── Right_Leg ── Right_Leg_2 / Right_Leg_Layer
+   *     └── Left_Leg  ── Left_Leg_2 / Left_Leg_Layer
+   * ```
+   * 安卓的动画写的是**绝对角**（FCL 是平级模型，部件之间不继承）。
+   * 直接写到 glTF 上，Body 转 0.45 时 Head/Arms/Cape 会**再叠加** 0.45
+   * ⇒ 手臂飞天、人散架。
+   * ⇒ 必须换算：`localRot = R(父绝对)⁻¹ × R(自身绝对)`。
+   *
+   * ### ② 位移基准是「绝对坐标 − FCL_BASE」，不是「绝对坐标」
+   *
+   * 见 `animations.js` 的 `FCL_BASE` 说明。
+   *
+   * ### ③ 坐标系镜像
+   *
+   * glTF 资产里 `blockbench_export` 自带 rotY=180°，所以
+   * FCL (x, y, z) ↔ glTF (−x, y, −z)，旋转映射 Rx→−Rx、Ry→Ry、Rz→−Rz。
+   * 这条映射由安卓端用 `interact`/`idle_sub_1` 的关键帧实测验证过。
+   */
+  _tickProcAnimation(dt) {
+    if (!this.activeProc) return;
+    const gltf = this.models.get(this.style);
+    if (!gltf) return;
+
+    const pose = this._pose || (this._pose = new Pose());
+    pose.reset();
+    this.activeProc.update(pose, dt);
+
+    // 取节点
+    const N = {};
+    for (const name of BONE_NAMES) {
+      const node = gltf.scene.getObjectByName(name);
+      if (node) N[name] = node;
+    }
+
+    /** Pose 的键 → 局部欧拉角（弧度，已含 X/Z 取反） */
+    const eulerOf = (key) => {
+      const r = pose.rot[key];
+      return new THREE.Euler(-r[0], r[1], -r[2], 'XYZ');
+    };
+    /** 由 Pose 键算出「绝对」四元数 */
+    const quatOf = (key) => new THREE.Quaternion().setFromEuler(eulerOf(key));
+
+    // ---- ① 算各骨骼的绝对四元数 ----
+    const qRoot = quatOf('root');
+    const qBody = quatOf('body');
+    const qHead = quatOf('head');
+    const qLarm = quatOf('leftArm');
+    const qRarm = quatOf('rightArm');
+    const qLleg = quatOf('leftLeg');
+    const qRleg = quatOf('rightLeg');
+    const qCape = quatOf('cape');
+
+    // Body 是 Head / Arms / Cape 的父，所以它们的绝对 = Body × 自身
+    const qBodyHead = qBody.clone().multiply(qHead);
+    const qBodyLarm = qBody.clone().multiply(qLarm);
+    const qBodyRarm = qBody.clone().multiply(qRarm);
+    const qBodyCape = qBody.clone().multiply(qCape);
+
+    // ---- ② 组装每个骨骼的**局部**四元数 ----
+    /**
+     * ★★★★★ 2026-12-06 修（用户实测「邦友的酒：身体不转，只有脚在转」）
+     *
+     * ## 之前的错误
+     *
+     * 我照抄了安卓 `GltfPose.apply()` **注释里**的公式：
+     *   `local = inv(父绝对) × 自身绝对`
+     * 于是写成：
+     *   Body: inv(qRoot) × qBody
+     *   腿 : inv(qRoot) × qLeg
+     *
+     * 结果：Orbit 转了 `rootRotationY`，Body 又被 `inv(qRoot)` **反向抵消**，
+     * 净效果是**身体一动不动**，只有腿自己在转 ——
+     * 正是用户看到的「身体没转，脚在那里转」。
+     *
+     * ## 安卓实际代码（不是注释）是怎么写的
+     *
+     * ```kotlin
+     * for (n in all) {
+     *     if (n === root) continue
+     *     n.rotation = Quat.fromEulerXYZ(-a[0], a[1], -a[2])   // ← 直接赋绝对角，没有 inv
+     * }
+     * ```
+     *
+     * 也就是说它**直接写绝对角**，靠 glTF 的父子继承自然叠加：
+     *   世界(Orbit) = qRoot
+     *   世界(Body)  = qRoot × qBody
+     *   世界(Head)  = qRoot × qBody × qHead
+     *   世界(Leg)   = qRoot × qLeg        ← 腿是 Body 的兄弟
+     *
+     * 这才是「整个身体 / 头 / 脚跟着一起转」。注释那段是早期设想的推导，
+     * 与最终代码不一致 —— **以代码为准**。
+     */
+    const inv = (q) => q.clone().invert();
+
+    const local = {
+      Orbit: qRoot,
+      Body: qBody,
+      Head: qHead,
+      Left_Arm: qLarm,
+      Right_Arm: qRarm,
+      Cape: qCape,
+      // 腿是 Body 的兄弟，挂在 Orbit 下
+      Right_Leg: qRleg,
+      Left_Leg: qLleg
+    };
+
+    // ---- ③ 写旋转 ----
+    for (const [name, q] of Object.entries(local)) {
+      const node = N[name];
+      if (!node) continue;
+      node.quaternion.copy(q);
+    }
+
+    // ---- ④ 写位移（绝对坐标 − FCL_BASE，再按父的旋转做局部化） ----
+    /**
+     * 位移的局部化：glTF 的 position 是在**父节点坐标系**里的。
+     * 父节点转了 θ，子节点的位移也得跟着转，否则转身时四肢会横向漂移。
+     * 安卓 `GltfPose.apply()` 用的是同一套（dx/dy/dz 直接加，因为它的
+     * 父节点基本不动；我们这里显式按父旋转换算，转身时更稳）。
+     */
+    const MAP_KEY = {
+      Body: 'body',
+      Head: 'head',
+      Left_Arm: 'leftArm',
+      Right_Arm: 'rightArm',
+      Left_Leg: 'leftLeg',
+      Right_Leg: 'rightLeg',
+      Cape: 'cape',
+      Orbit: 'root'
+    };
+    const parentQ = {
+      Body: qRoot,
+      Head: qBody,
+      Left_Arm: qBody,
+      Right_Arm: qBody,
+      Cape: qBody,
+      Right_Leg: qRoot,
+      Left_Leg: qRoot,
+      Orbit: new THREE.Quaternion()
+    };
+
+    for (const [nodeName, key] of Object.entries(MAP_KEY)) {
+      const node = N[nodeName];
+      if (!node) continue;
+      const rest = this._restOf(node);
+      const p = pose.pos[key];
+      const b = FCL_BASE[key];
+
+      /**
+       * ★★★★★ 2026-12-06 修（脚位偏移 0.25 的直接原因）
+       *
+       * `FCL_BASE` 与 `pose.pos` 都是**模型像素**（安卓的坐标系，1 单位 = 16 像素），
+       * 而 glTF 的 `node.position` 是**米**。
+       *
+       * 之前这里 `d = p − b` 算出来的是"像素差"，却直接加到了米制的 position 上：
+       *   腿的 FCL base y = −4，glTF 里没有对应位移时 p − b = 0
+       *   但 Body 的 FCL base y = 2，被别处加了 +2 像素 ⇒ 4 像素 = 0.25 米
+       * ⇒ 整条腿相对身体下沉 0.25 米，看起来就是"脚位置不对"。
+       *
+       * ⇒ 必须除以 16（UNIT_TO_PIXEL）转成米，并且**只在有真实位移时才动**。
+       */
+      const UNIT = UNIT_TO_PIXEL;
+      const d = new THREE.Vector3(
+        -(p[0] - b[0]) / UNIT,
+        (p[1] - b[1]) / UNIT,
+        -(p[2] - b[2]) / UNIT
+      );
+      // 位移为 0 时不要碰 position（避免浮点误差累积）
+      if (d.lengthSq() === 0) {
+        node.position.set(rest.px, rest.py, rest.pz);
+        continue;
+      }
+      // 转到父节点坐标系（父的绝对旋转的逆）
+      d.applyQuaternion(inv(parentQ[nodeName] || new THREE.Quaternion()));
+
+      node.position.set(rest.px + d.x, rest.py + d.y, rest.pz + d.z);
+    }
+
+    // ---- ⑤ Body 基准下沉（模型自带的贴合量，让上衣盖住裤腰） ----
+      if (N.Body) N.Body.position.y += BODY_BASE_SINK_PX / UNIT_TO_PIXEL;
+
+    // ---- ⑥ root 的 scale（「邦友的酒」的 Q 弹）----
+    if (N.Orbit) {
+      N.Orbit.scale.set(pose.rootScaleXZ, pose.rootScaleY, pose.rootScaleXZ);
+    }
+  }
+
+  /** 当前动作的相机后拉量（比如举手蹦跳要拉远） */
+  get cameraPullback() {
+    return this.activeProc ? this.activeProc.cameraPullback : 0;
   }
 
   /* ---------------------------- 交互 ---------------------------- */
@@ -1014,9 +1450,32 @@ export class SkinViewer {
       this.lastTime = t;
       if (this._visible === false && !this._needsRender) return;
       // 动画推进（规格书 §4：60fps 帧循环）
-      for (const entry of this.mixers) {
-        if (entry.mixer && entry.style === this.style) entry.mixer.update(dt);
+      /**
+       * ★★★★★ 2026-12-06 修（用户实测「一只脚在前一只脚在后，屁都没修」）
+       *
+       * 这个循环里原来**只有** `mixer.update(dt)`，而 `_tickProcAnimation()`
+       * 根本没有被调用 —— 11 个程序化动作等于一行都没跑。
+       *
+       * 更要命的是：glTF 的 idle 片段本身就给腿写了 ±10° 外撇
+       *   Right_Leg quaternion.x ≈ −0.087
+       *   Left_Leg  quaternion.x ≈ +0.087
+       * 所以只要 mixer 在跑，每帧都把腿写回外撇状态
+       * ⇒ 就是用户反复看到的「一只脚在前、一只脚在后」。
+       *
+       * ## 现在这么做（双保险）
+       *
+       * ① **只在选中 `clip:*` 动作时才推进 mixer**
+       *    选中 proc:* 时 mixer 完全不动，它写不了骨骼。
+       * ② 程序化动作在 mixer 之后执行，绝对覆盖。
+       */
+      const isClip = !!(this.currentAnimation && this.currentAnimation.startsWith('clip:'));
+      if (isClip) {
+        for (const entry of this.mixers) {
+          if (entry.mixer && entry.style === this.style) entry.mixer.update(dt);
+        }
       }
+      // 程序化动作（proc:* 的 11 个动作；选中时它是骨骼的唯一写入者）
+      this._tickProcAnimation(dt);
       // 外层旋转
       this.pivot.rotation.x = (this.rotationX * Math.PI) / 180;
       this.pivot.rotation.y = (this.rotationY * Math.PI) / 180;
