@@ -161,6 +161,12 @@ app.whenReady().then(async () => {
     '    avatarIsDataUrl: av ? String(av.src).startsWith("data:image/png") : false,',
     '    avatarLen: av ? String(av.src).length : 0,',
     '    skinName: (document.querySelector("#skin-name") || {}).textContent || "",',
+    '    texW: v.texture && v.texture.image ? (v.texture.image.naturalWidth || v.texture.image.width) : null,',
+    '    texH: v.texture && v.texture.image ? (v.texture.image.naturalHeight || v.texture.image.height) : null,',
+    '    texFlipY: v.texture ? v.texture.flipY : null,',
+    '    texMip: v.texture ? v.texture.generateMipmaps : null,',
+    '    texMinF: v.texture ? v.texture.minFilter : null,',
+    '    skinSrcHead: v.skinImage ? [v.skinImage.naturalWidth, v.skinImage.naturalHeight] : null,',
     '    legQ: (() => {',
     '      const g = window.__qclSkinViewer && window.__qclSkinViewer.models && window.__qclSkinViewer.models.get(window.__qclSkinViewer.style);',
     '      if (!g) return null;',
@@ -260,6 +266,8 @@ async function main() {
   console.log('  texture:', p.hasTexture, ' mixers:', p.mixers, ' models:', p.modelsCount);
   console.log('  动作:', p.anim, ' raf:', p.raf, ' 帧数:', p.frameCount);
   console.log('  皮肤栏:', p.skinName);
+  console.log('  贴图尺寸:', p.texW + 'x' + p.texH, ' flipY:', p.texFlipY, ' mipmap:', p.texMip, ' minFilter:', p.texMinF);
+  console.log('  skinImage:', JSON.stringify(p.skinSrcHead));
   if (p.legQ) {
     console.log('  左腿四元数:', JSON.stringify(p.legQ.L.map((v) => +v.toFixed(4))));
     console.log('  右腿四元数:', JSON.stringify(p.legQ.R.map((v) => +v.toFixed(4))));

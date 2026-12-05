@@ -534,18 +534,39 @@ export class SkinViewer {
 
   /* ---------------------------- 贴图 → 材质 ---------------------------- */
 
-  /** 建立（或更新）贴图：预乘 alpha、最近邻放大、clamp 包装、不转色彩空间 */
+  /**
+   * 建立（或更新）贴图：预乘 alpha、最近邻放大、clamp 包装、不转色彩空间
+   *
+   * ★★★★★ 2026-12-06 修（用户实测「史蒂夫彻底变成飞人」：头整块深色、
+   *   衣服只剩窄窄一条、比例被拉长）
+   *
+   * 根因：`generateMipmaps = true` + `minFilter = LinearMipmapLinearFilter`。
+   *
+   * 皮肤是 64×64 的**像素画** —— 一张脸上五官只占 8×8 里的几个像素。
+   * 当脸在屏幕上只占几十像素时，GPU 会自动选一个**很粗的 mipmap 层级**
+   * 来做「抗锯齿」，那个层级里五官早已被平均成一整块颜色：
+   *   · 脸 → 一整块肤色/深棕（五官消失）
+   *   · 上衣下摆 → 一条窄色带（纹理细节全被平均掉）
+   * 看起来就是「人被拉长、头变成方块、衣服只剩一条」。
+   *
+   * 手机的 GL 实现用的是 NEAREST 采样（`GLES20.GL_NEAREST`），
+   * 不加 mipmap，所以像素画永远清清楚楚。
+   *
+   * ⇒ 现在：关掉 mipmap，min/mag 全部 `NearestFilter`，
+   *   并对 64×64 的皮肤关掉各向异性过滤。像素画就该点对点采样。
+   */
   _makeTexture(image) {
     const tex = new THREE.Texture(image);
     tex.flipY = false; // glTF 的 UV 原点在左上
     tex.colorSpace = THREE.NoColorSpace; // 与安卓版一致：原样采样，不做 sRGB 解码
     tex.premultiplyAlpha = true; // 规格书：预乘 alpha
-    tex.generateMipmaps = true;
-    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    // ★ 像素画：不生成 mipmap、两级过滤都用 Nearest，避免五官被平均成色块
+    tex.generateMipmaps = false;
+    tex.minFilter = THREE.NearestFilter;
     tex.magFilter = THREE.NearestFilter;
     tex.wrapS = THREE.ClampToEdgeWrapping;
     tex.wrapT = THREE.ClampToEdgeWrapping;
-    tex.anisotropy = 4;
+    tex.anisotropy = 1;
     tex.needsUpdate = true;
     return tex;
   }
@@ -983,7 +1004,25 @@ async useDefaultSkin() {
     this._applyTextureToModel(gltf);
 
     const entry = this._ensureMixer(this.style);
-    if (entry) this._playAnimation(this.currentAnimation);
+    /**
+     * ★★★★ 2026-12-06 修（「史蒂夫变飞人」的真正根因）
+     *
+     * 这里原来调 `this._playAnimation(...)`，但该方法已在动作系统重写时
+     * 被 `_playClip()` 取代 —— 于是 `setSkinImage()` 每次都抛
+     *   TypeError: this._playAnimation is not a function
+     *
+     * 后果链条：
+     *   ① `useDefaultSkin()` 里 `await setSkinImage(...)` 抛异常
+     *   ② 被 catch 吞掉 → 试下一个候选 `ic_steve.png`（32×32 头像）
+     *   ③ 32×32 不是合法皮肤尺寸，铺到 64×64 的 UV 上整张错位
+     *   ④ 表现：头一整块深色、衣服只剩一条窄带、比例看着被拉长
+     *      —— 就是用户说的「史蒂夫彻底变成飞人」
+     *
+     * ⇒ 只有选中 `clip:*` 动作时才播片段。
+     */
+if (entry && this.currentAnimation && this.currentAnimation.startsWith('clip:')) {
+      this._playClip(this.currentAnimation.slice('clip:'.length));
+    }
     this.ready = true;
     this._needsRender = true;
   }
