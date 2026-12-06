@@ -49,6 +49,47 @@ const SCALE_MIN = 0.7;
 const SCALE_MAX = 2.0;
 /** 双击判定间隔（规格书 §4） */
 const DOUBLE_TAP_MS = 300;
+
+/* -------------------- 点击按压脉冲（照安卓 1.6.6 squashTap） -------------------- */
+
+/**
+ * ★★★★★ 2026-12-07 新增
+ *
+ * 安卓 1.6.6 在补齐 11 个动作之后，又加了一个**点击反馈**：
+ * 点一下人物，模型像有弹性一样往下压一下再弹回来
+ * （`SkinRenderer.squashTap()` / `currentSquash()`，照 FCL 的 `squashTap`）。
+ *
+ * ## 公式（阻尼弹簧脉冲，逐字照抄）
+ *
+ * ```
+ *   squash = 1 − DEPTH × e^(−DAMPING·t) × cos(FREQUENCY·t)
+ * ```
+ *
+ * ## 视觉怎么做（细节抄错就没有「弹性」的观感）
+ *
+ * ```
+ *   bulge = 1 + (1 − squash) × 0.5      // 压下去多少，横向就鼓出多少（保体积）
+ *   以脚底为支点：
+ *     translate(0, PIVOT_Y, 0)
+ *     scale(bulge, squash, bulge)
+ *     translate(0, −PIVOT_Y, 0)
+ * ```
+ *
+ * 支点取**脚底**（安卓 `SQUASH_PIVOT_Y = −16` 模型像素）：
+ * 压的时候脚不动、上身往下沉，才像被人按了一下；
+ * 若以中心为支点会变成上下同时缩，看起来像整体变小。
+ *
+ * ## 应用时机
+ *
+ * 安卓把这段放在**整体旋转之前**，所以拖着转人物时，
+ * 压扁始终沿模型自身上下轴，不会歪。
+ */
+const SQUASH_DEPTH = 0.08;
+const SQUASH_DAMPING = 10;
+const SQUASH_FREQUENCY = 24;
+const SQUASH_DURATION = 1.0;
+/** 支点 Y（模型像素，脚底）。glTF 是米制 ⇒ 用时 ÷16 */
+const SQUASH_PIVOT_PX = -16;
 /** 图层的光照选择：规格书只规定了基础网格 0 / 实心层 1，图层按基础网格处理 */
 const LAYER_LIGHT_MIX = 0;
 
@@ -304,6 +345,14 @@ export class SkinViewer {
     this.ready = false;
     this.destroyed = false;
     this.lastTapAt = 0;
+
+    /**
+     * 点击按压脉冲的起点时刻（秒）。`-1` = 没在播放。
+     * 与安卓 `SkinRenderer.squashStart` 同语义。
+     */
+    this._squashStart = -1;
+    /** 当前压扁系数（1 = 原状），由 `_tickSquash(dt)` 每帧更新 */
+    this._squash = 1;
 
     this.width = 0;
     this.height = 0;
@@ -1404,11 +1453,25 @@ if (entry && this.currentAnimation && this.currentAnimation.startsWith('clip:'))
       this.rotationY += dx * step;
       this.rotationX = Math.max(-60, Math.min(60, this.rotationX + dy * step));
     };
-    this._onPointerUp = (e) => {
-      if (e && this.pointerId != null && e.pointerId !== this.pointerId) return;
-      this.dragging = false;
-      this.pointerId = null;
-    };
+      this._onPointerUp = (e) => {
+        if (e && this.pointerId != null && e.pointerId !== this.pointerId) return;
+        const wasDragging = this.dragMoved === true;
+        this.dragging = false;
+        this.pointerId = null;
+        /**
+         * ★★★★★ 2026-12-07 新增：**单击人物就按下再弹回**（对齐安卓 1.6.6）。
+         *
+         * 安卓在补齐 11 个动作之后加了这个点击反馈：
+         * 点一下模型，它会像有弹性一样被按下去再弹回来
+         * （`SkinRenderer.squashTap()`）。
+         *
+         * 只在「没有拖动」时触发，否则每次拖着转完都会抖一下。
+         * 右键不触发（避开上下文菜单之类）。
+         */
+        if (!wasDragging && (!e || e.button === undefined || e.button === 0)) {
+          this.squashTap();
+        }
+      };
     this._onWheel = (e) => {
       e.preventDefault();
       const next = this.scale * (e.deltaY > 0 ? 0.92 : 1.08);
@@ -1455,6 +1518,72 @@ if (entry && this.currentAnimation && this.currentAnimation.startsWith('clip:'))
     this.rotationY = -20;
     this.scale = 1;
     this._updateCamera();
+  }
+
+  /* ---------------------------- 点击按压 ---------------------------- */
+
+  /**
+   * 触发一次「往下压 + 回弹」脉冲（对齐安卓 1.6.6 `SkinRenderer.squashTap()`）。
+   *
+   * 点一下人物就该有反应 —— 这不只是换动作，而是真的把模型按下去再弹回来。
+   * 连续快速点击会重置脉冲起点（每次都从最深开始按），与安卓一致。
+   */
+  squashTap() {
+    this._squashStart = this._squashClock || 0;
+    this._needsRender = true;
+  }
+
+  /** 当前压扁系数（1 为原状）：阻尼弹簧脉冲，照抄安卓 `currentSquash()` */
+  _currentSquash() {
+    if (this._squashStart < 0) return 1;
+    const t = (this._squashClock || 0) - this._squashStart;
+    if (t > SQUASH_DURATION) {
+      this._squashStart = -1;
+      return 1;
+    }
+    return 1 - SQUASH_DEPTH * Math.exp(-SQUASH_DAMPING * t) * Math.cos(SQUASH_FREQUENCY * t);
+  }
+
+  /**
+   * 每帧推进按压脉冲，并把它写到 `pivot` 上。
+   *
+   * ## 为什么写在 pivot 上
+   *
+   * `pivot` 是模型的外层 wrapper，`rotationX/rotationY` 也作用在它身上。
+   * Three.js 的变换顺序是 **scale → rotation → position**，
+   * 所以「先压扁、再旋转」正好是默认顺序 —— 与安卓
+   * （`Matrix.scaleM` 在 `Matrix.rotateM` 之前）完全一致，
+   * 拖着转人物时压扁不会歪。
+   *
+   * ## 支点
+   *
+   * 安卓以脚底（`SQUASH_PIVOT_PX = −16` 像素）为支点：
+   * 先平移到支点、缩放、再平移回来。这样脚不动、上身往下沉。
+   * glTF 是米制 ⇒ 支点也要 ÷16。
+   */
+  _tickSquash(dt) {
+    if (this._squashStart < 0 && this._squash === 1) return; // 没在播放，不碰变换
+    this._squashClock = (this._squashClock || 0) + dt;
+    const squash = this._currentSquash();
+    this._squash = squash;
+
+    const pivot = this.pivot;
+    if (!pivot) return;
+
+    if (squash >= 1) {
+      pivot.scale.set(1, 1, 1);
+      pivot.position.set(0, 0, 0);
+      return;
+    }
+
+    // 保体积：压下去多少，横向就鼓出多少
+    const bulge = 1 + (1 - squash) * 0.5;
+    const pivotY = SQUASH_PIVOT_PX / UNIT_TO_PIXEL; // 像素 → 米
+
+    // 以脚底为支点：p = (0, pivotY, 0) + scale(-pivotY)
+    pivot.scale.set(bulge, squash, bulge);
+    pivot.position.set(0, pivotY * (1 - squash), 0);
+    this._needsRender = true;
   }
 
   /* ---------------------------- 尺寸与循环 ---------------------------- */
@@ -1515,6 +1644,14 @@ if (entry && this.currentAnimation && this.currentAnimation.startsWith('clip:'))
       }
       // 程序化动作（proc:* 的 11 个动作；选中时它是骨骼的唯一写入者）
       this._tickProcAnimation(dt);
+      /**
+       * 点击按压脉冲。
+       * 必须在写 `pivot.rotation` **之前**跑：
+       * 它只改 `pivot.scale/position`，而 Three.js 的变换顺序是
+       * scale → rotation → position ⇒ 压扁先于旋转生效，
+       * 与安卓「scaleM 在 rotateM 之前」一致，拖着转也不会歪。
+       */
+      this._tickSquash(dt);
       // 外层旋转
       this.pivot.rotation.x = (this.rotationX * Math.PI) / 180;
       this.pivot.rotation.y = (this.rotationY * Math.PI) / 180;
