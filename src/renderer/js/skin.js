@@ -31,6 +31,18 @@ const BONE_NAMES = ['Orbit', 'Body', 'Head', 'Left_Arm', 'Right_Arm', 'Left_Leg'
 
 /** Body 基准下沉：安卓端实测 −0.64 **像素**（不是米！glTF 是米制，要除以 16） */
 const BODY_BASE_SINK_PX = -0.64;
+/**
+ * 披风挂点 rest 的俯仰基准（弧度）。
+ *
+ * glTF 里 `Cape` 节点的 rest 四元数是 `Ry(180°) · Rx(15°)`：
+ * yaw 180° 让披风朝后、贴在背后；15° 是自然下垂的初始倾角（不靠任何动画时）。
+ * 安卓端动画里的 `cape.rotationX` 是 **相对竖直下垂的绝对俯仰角**（待机 0.06π≈10.8°、
+ * 奔跑 0.3π=54°），对应到本模型就是世界俯仰 = r0；而节点本地要写 `Ry(180°)·Rx(r0)`。
+ * 见 `_tickProcAnimation` 里 Cape 的单独处理。
+ */
+const CAPE_REST_PITCH = Math.PI / 12; // 15°
+/** 俯仰轴（披风本地 X 轴）常量，避免每帧分配 */
+const CAPE_AXIS_X = new THREE.Vector3(1, 0, 0);
 /** 像素 ↔ 米的换算（glTF 里 1 米 = 16 模型像素，同安卓 UNIT_TO_PIXEL） */
 const UNIT_TO_PIXEL = 16;
 
@@ -496,6 +508,15 @@ export class SkinViewer {
       this._modelHeight = Math.max(0.5, size.y);
     }
     root.updateMatrixWorld(true);
+
+    /**
+     * ★ 2026-12-20：在模型刚载入（尚未被任何 clip / 程序化动作碰过）时，
+     * 记下披风骨骼 `Cape` 的原始 rest 四元数。程序化动画写 Cape 时要拿它做朝向基
+     * （见 `_tickProcAnimation` 第 ③ 步），不能依赖 `_restCache` —— 后者可能
+     * 在 clip 播放途中被首次访问到。
+     */
+    const capeBone = root.getObjectByName('Cape');
+    if (capeBone) capeBone.userData.restQuaternion = capeBone.quaternion.clone();
 
     root.traverse((obj) => {
       if (obj.isMesh) {
@@ -1341,9 +1362,55 @@ if (entry && this.currentAnimation && this.currentAnimation.startsWith('clip:'))
     };
 
     // ---- ③ 写旋转 ----
+    /**
+     * ★★★★★ 2026-12-20 修「人物披风是反的，而且快跟背贴在一起了」（用户实测）。
+     *
+     * ## 根因一：朝向被翻面
+     *
+     * glTF 资产里 `Cape` 骨骼的 rest 四元数是 `Ry(180°)·Rx(15°)`（可从 `_restOf(node)` 读到）：
+     *   · **yaw 180°** 让披风挂在背后、有花纹的外侧面（`Cape_2` 本地 −Z 面，UV u∈[1,11]）
+     *     朝向 −Z（即朝背后外侧）；内侧 +Z 面（u∈[12,22]）朝着躯干；
+     *   · **pitch 15°** 是自然下垂的初始倾角。
+     * 资产自带的 `idle` clip 对 Cape 写的是同一族值：`Ry(180°)·Rx(pitch)`（世界朝向 `Rx(pitch)`，
+     * 外侧面 u∈[1,11] 朝外）。
+     *
+     * 而 FCL 的动画公式 `cape.rotationX = 0.06π + …` 是**世界（角色）坐标的绝对俯仰角**。
+     * 旧代码把 `Euler(−r0, 0, 0)` **直接覆盖**到节点 quaternion 上，rest 的 yaw 180° 被丢掉：
+     * 世界朝向从 `Rx(r0)` 变成 `Ry(180°)·Rx(−r0) = Rx(r0)·Ry(180°)` ——
+     * 两者差一个**绕披风自身竖轴的 180° 翻转**：外侧面朝里、素色内侧面朝外 ⇒ 披风是反的。
+     *
+     * ## 根因二：朝身体一侧偏移（贴背）
+     *
+     * `Cape_2` 自带厚度偏移 (0,−1,−0.03125)。yaw 180° 被翻掉后，这个 −0.03125 变成 +Z，
+     * 整张披风在 Z 方向朝身体移近 2×0.03125=0.0625（模型单位，约 1 像素），贴到背上、上沿穿进躯干。
+     * （离线实测，正版 slim 皮肤，idle t=0：旧代码披风 z 上界 +0.0179，背面实心层外表面 z=−0.0592，
+     *   穿透 0.0771；修复后回到模型 rest/原生 clip 同款的 −0.0435，穿透 0.0157，那是披风挂在肩颈处
+     *   的原始锚点，不是被翻转后压进背里。）
+     *
+     * ## 修法
+     *
+     * 以 rest 四元数为基，叠**相对基准倾角的俯仰增量**：
+     *     local = qRest × Rx(r0 − 15°)
+     * 因 qRest = Ry(180°)·Rx(15°)，故 local = Ry(180°)·Rx(r0)，世界 = Ry(180°)·local = Rx(r0)。
+     * 俯仰数值（摆动相位、幅度、方向）与旧代码完全相同，只有 yaw 180° 的翻面被修正。
+     * 验证：idle 待机外侧面采到 u∈[1,11]，与资产原生 `idle` clip 一致；旧代码是 u∈[12,22]。
+     *
+     * 只对 Cape 做这个补偿：四肢的 rest ±10° 是模型外撇，前几轮已确认程序化动作要把它归零
+     * （否则「一只脚在前一只脚在后」），不能动。
+     */
     for (const [name, q] of Object.entries(local)) {
       const node = N[name];
       if (!node) continue;
+      if (name === 'Cape') {
+        const base = node.userData.restQuaternion || (() => {
+          const rest = this._restOf(node);
+          return new THREE.Quaternion(rest.qx, rest.qy, rest.qz, rest.qw);
+        })();
+        const deltaPitch = pose.rot.cape[0] - CAPE_REST_PITCH;
+        // 先取 rest 基，再在「披风自身坐标系」里叠相对基准的俯仰增量
+        node.quaternion.copy(base).multiply(new THREE.Quaternion().setFromAxisAngle(CAPE_AXIS_X, deltaPitch));
+        continue;
+      }
       node.quaternion.copy(q);
     }
 
