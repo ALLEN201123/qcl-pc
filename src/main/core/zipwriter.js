@@ -74,7 +74,12 @@ function readZip(zipPath) {
     try {
       data = handle.readEntry(entry);
     } catch (err) {
-      throw new Error(`读取 ZIP 条目失败（${entry.name}）：${err && err.message ? err.message : err}`);
+      // ★ 2026-12-26：把错误码带出来，调用方可以区分「jar 本身损坏」和「补丁包问题」。
+      //   以前只有一条字符串消息，上层只能整段吞掉（中文补丁静默失效）。
+      const wrapped = new Error(`读取 ZIP 条目失败（${entry.name}）：${err && err.message ? err.message : err}`);
+      wrapped.code = err && err.code ? err.code : 'E_ZIP_BAD_ENTRY';
+      wrapped.entryName = entry.name;
+      throw wrapped;
     }
     // readEntry 返回解压后的内容；为了无损复制，deflate 条目重新压一次也一样安全
     rawCompressed = data;

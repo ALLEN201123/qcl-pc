@@ -773,6 +773,9 @@ async function install(params) {
       size: clientDownload && clientDownload.size ? clientDownload.size : undefined,
       name: `versions/${clientId}/${clientId}.jar`,
       phase: 'client',
+      // ★ 2026-12-26：客户端 jar 下载后逐条目解压 + CRC32 自检；
+      //   下完就被改坏（本地头损坏 / 块乱序）的文件不会进入中文补丁 / ModLoader。
+      verify: 'zip',
     });
   } else {
     log.log(`警告：版本 JSON 里没有客户端 jar 下载地址（远古版本常见），如果本地已存在就继续`);
@@ -837,6 +840,12 @@ async function install(params) {
   }
 
   // ── ③ 执行下载 ────────────────────────────────────────────────
+  /**
+   * ★ 2026-12-26：客户端 jar 这一次是不是**新下载**的（而不是沿用已有文件）。
+   *   用于后面清理过期的补丁标记：新下载的 jar 是官方原版，
+   *   旧的 `.cnpack_lang` / `.modloader` 标记还留在目录里会造成误判。
+   */
+  let clientJarRefreshed = false;
   if (tasks.length) {
     const clientTasks = tasks.filter((t) => t.phase === 'client');
     const libTasks = tasks.filter((t) => t.phase !== 'client');
@@ -852,6 +861,7 @@ async function install(params) {
         timeoutMs,
       });
       if (r.failed.length) throw new http.LauncherError(`下载客户端失败：${r.failed[0].error}`, { code: 'E_CLIENT' });
+      if (r.done > 0) clientJarRefreshed = true;
       tracker.endPhase(clientTasks.length);
       log.log(`客户端 jar 就绪：${clientJarPath}`);
     }
@@ -895,6 +905,43 @@ async function install(params) {
       throw new http.LauncherError(`客户端 jar 内容不合法（${stat.size} 字节，不是 ZIP 文件），可能是下载源返回了错误页面，请重试或更换下载源`, {
         code: 'E_CLIENT_INVALID',
       });
+    }
+    // ★ 2026-12-26：下载完之后做一次整包完整性校验（逐条目解压 + CRC32）。
+    //   downloader 里已经做过；这里再兜一次，覆盖「已有 jar 被外部改动」的情况。
+    //   坏包必须在这里就拦下，不能带着坏 jar 进入中文补丁/ModLoader（那会报出令人误解的
+    //   「ZIP 条目 g.class 的本地头损坏」）。
+    if (clientDownload && clientDownload.sha1) {
+      const actualSha1 = await downloader.sha1OfFile(clientJarPath);
+      if (!actualSha1 || actualSha1.toLowerCase() !== String(clientDownload.sha1).toLowerCase()) {
+        throw new http.LauncherError(
+          `客户端 jar 完整性校验失败（SHA-1 不符）：文件可能没有下载完整或在落盘后被改动，请重试安装；若反复失败请换用其他下载源`,
+          { code: 'E_CLIENT_INVALID' }
+        );
+      }
+    }
+    const zipCheck = zip.verify(clientJarPath);
+    if (!zipCheck.ok) {
+      const detail = zipCheck.error && zipCheck.error.message ? zipCheck.error.message : 'ZIP 内容损坏';
+      throw new http.LauncherError(`客户端 jar 完整性校验失败（${detail}），请重试安装或更换下载源`, {
+        code: 'E_CLIENT_INVALID',
+      });
+    }
+  }
+
+  // ★ 2026-12-26：新的官方 jar 已覆盖旧文件 → 清掉目录里过期的补丁标记。
+  //   否则中文补丁会因「已是最新」跳过（jar 其实是没打过补丁的原版），
+  //   ModLoader 标记也会谎称已注入。
+  if (clientJarRefreshed) {
+    for (const markerName of ['.cnpack_lang', '.modloader']) {
+      const markerFile = path.join(versionDir, markerName);
+      try {
+        if (fs.existsSync(markerFile)) {
+          fs.rmSync(markerFile, { force: true });
+          log.log(`客户端 jar 已重新下载（为原版）：清理旧标记 ${markerName}，稍后重新注入`);
+        }
+      } catch (_) {
+        /* 清理失败不影响安装 */
+      }
     }
   }
 

@@ -124,15 +124,50 @@ function open(zipPath) {
     const extraLen = buf.readUInt16LE(lh + 28);
     const dataStart = lh + 30 + nameLen + extraLen;
     const raw = buf.subarray(dataStart, dataStart + entry.compressedSize);
-    if (entry.method === 0) return Buffer.from(raw);
-    if (entry.method === 8) {
-      const out = zlib.inflateRawSync(raw);
-      return out;
+    if (raw.length !== entry.compressedSize) {
+      throw new Error(`ZIP 条目 ${entry.name} 的数据被截断（需要 ${entry.compressedSize} 字节，实际 ${raw.length} 字节）`);
     }
-    throw new Error(`ZIP 条目 ${entry.name} 使用了不支持的压缩方式（method=${entry.method}）`);
+    let out;
+    if (entry.method === 0) {
+      out = Buffer.from(raw);
+    } else if (entry.method === 8) {
+      try {
+        out = zlib.inflateRawSync(raw);
+      } catch (err) {
+        throw new Error(`ZIP 条目 ${entry.name} 解压失败：${err && err.message ? err.message : err}`);
+      }
+    } else {
+      throw new Error(`ZIP 条目 ${entry.name} 使用了不支持的压缩方式（method=${entry.method}）`);
+    }
+    // ★ CRC32 校验：中央目录里存了每个条目的 CRC，解出来必须对得上。
+    //   对不上说明文件内容在下载/落盘过程中被破坏，必须报错，不能悄悄写进重建后的 jar。
+    if (entry.crc32 !== undefined && crc32(out) !== entry.crc32 >>> 0) {
+      throw new Error(`ZIP 条目 ${entry.name} 的 CRC32 校验失败（数据已损坏）`);
+    }
+    return out;
   }
 
   return { path: zipPath, entries, readEntry };
+}
+
+/** CRC32（IEEE 802.3，ZIP 用的那个多项式 0xEDB88320） */
+const CRC_TABLE = (() => {
+  const table = new Int32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c;
+  }
+  return table;
+})();
+function crc32(buf) {
+  let c = -1;
+  for (let i = 0; i < buf.length; i += 1) {
+    c = (c >>> 8) ^ CRC_TABLE[(c ^ buf[i]) & 0xff];
+  }
+  return (c ^ -1) >>> 0;
 }
 
 /** 列出条目名。 */
@@ -140,4 +175,32 @@ function list(zipPath) {
   return open(zipPath).entries.map((e) => e.name);
 }
 
-module.exports = { open, list };
+/**
+ * 自检测试：把 ZIP 里每个文件条目都读一遍（解压 + CRC32 校验）。
+ * 用来在把文件当成「已存在、可跳过」之前确认它真的完好；jar/zip 的中央目录只要没坏，
+ * `open()` 本身看不出本地头/数据块被破坏。
+ *
+ * @param {string} zipPath
+ * @returns {{ok:boolean, entries:number, error?:{name:string,message:string}}}
+ */
+function verify(zipPath) {
+  let handle;
+  try {
+    handle = open(zipPath);
+  } catch (err) {
+    return { ok: false, entries: 0, error: { name: '', message: err && err.message ? err.message : String(err) } };
+  }
+  let checked = 0;
+  for (const entry of handle.entries) {
+    if (entry.isDirectory) continue;
+    try {
+      handle.readEntry(entry);
+      checked += 1;
+    } catch (err) {
+      return { ok: false, entries: handle.entries.length, error: { name: entry.name, message: err && err.message ? err.message : String(err) } };
+    }
+  }
+  return { ok: true, entries: checked };
+}
+
+module.exports = { open, list, verify, crc32 };

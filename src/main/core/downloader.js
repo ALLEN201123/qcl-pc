@@ -25,6 +25,7 @@ const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 
 const http = require('./http');
+const zip = require('./zip');
 const { LauncherError } = http;
 
 const DEFAULT_THREADS = 16;
@@ -92,7 +93,13 @@ async function isUpToDate(task) {
   if (task.sha1) {
     const actual = await sha1OfFile(task.dest);
     if (!actual) return false;
-    return actual.toLowerCase() === String(task.sha1).toLowerCase();
+    if (actual.toLowerCase() !== String(task.sha1).toLowerCase()) return false;
+  }
+  // ★ 2026-12-26：jar/zip 任务在「跳过」前也做结构自检，
+  //   防止已存在的坏文件（例如下载后被改坏的客户端 jar）被当成「已下载」直接进入安装。
+  if (task.verify === 'zip') {
+    const zv = zip.verify(task.dest);
+    if (!zv.ok) return false;
   }
   return true;
 }
@@ -127,13 +134,11 @@ async function downloadOne(task, ctx) {
         });
 
         const declared = Number(response.headers.get('content-length') || 0);
-        const hash = crypto.createHash('sha1');
         let written = 0;
         let lastEmit = 0;
 
         const source = Readable.fromWeb(response.body);
         source.on('data', (chunk) => {
-          hash.update(chunk);
           written += chunk.length;
           ctx.addLive(chunk.length);
           const now = Date.now();
@@ -155,12 +160,28 @@ async function downloadOne(task, ctx) {
             code: 'E_SIZE',
           });
         }
+        // ★ 2026-12-26：校验必须以**落盘后的文件**为准（重读 .part 再算 sha1）。
+        //   以前只用下载流里累加的 hash —— 流本身没错，但写到磁盘的内容仍可能被
+        //   外部因素改坏（实测一例：下载完的 b1.7.3.jar 有 49152 字节被按 4096 字节
+        //   块轮转，sha1 已不符，流程却把它当作「已就绪」继续安装，最后在解压时
+        //   报「ZIP 条目 g.class 的本地头损坏」）。重读磁盘才能抓到这类损坏。
         if (task.sha1) {
-          const actual = hash.digest('hex');
-          if (actual.toLowerCase() !== String(task.sha1).toLowerCase()) {
+          const diskSha1 = await sha1OfFile(part);
+          if (!diskSha1 || diskSha1.toLowerCase() !== String(task.sha1).toLowerCase()) {
             throw new LauncherError(`文件 ${path.basename(dest)} 校验失败（sha1 不符），可能下载到了错误内容`, {
               code: 'E_SHA1',
             });
+          }
+        }
+        // 结构自检：jar/zip 条目逐个解压 + CRC32。sha1 只证明「字节和官方一样」，
+        // 这里额外保证「ZIP 能读」；对没有 sha1 的归档源任务尤其重要。
+        if (task.verify === 'zip') {
+          const zv = zip.verify(part);
+          if (!zv.ok) {
+            throw new LauncherError(
+              `文件 ${path.basename(dest)} 下载后完整性校验失败：${zv.error && zv.error.message ? zv.error.message : 'ZIP 内容损坏'}`,
+              { code: 'E_ZIP_VERIFY' }
+            );
           }
         }
         await fsp.rename(part, dest);
