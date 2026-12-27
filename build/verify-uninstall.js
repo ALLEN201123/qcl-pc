@@ -37,7 +37,14 @@ const section = (t) => console.log(`\n===== ${t} =====`);
     P('★ 主进程识别 --uninstall', /IS_UNINSTALL\s*=\s*process\.argv\.includes\('--uninstall'\)/.test(indexSrc));
     P('★ 主进程有 runUninstaller', /async function runUninstaller/.test(indexSrc));
     P('whenReady 里先处理卸载再启动主界面', /if \(IS_UNINSTALL\)[\s\S]{0,200}runUninstaller\(\)/.test(indexSrc));
-    P('卸载后退出应用', /runUninstaller[\s\S]{0,200}app\.quit\(\)/.test(indexSrc));
+    // ★ 2026-12-27 更正：旧断言「runUninstaller 之后紧跟 app.quit()」恰恰是「刚打开卸载窗口就闪退」的根因。
+    //   现在要求：--uninstall 分支不再在 runUninstaller() 之后调到 app.quit()（退出由窗口/取消/完成各自负责）。
+    P('卸载窗口由用户关闭/取消/完成后才退出（不在 runUninstaller 后立刻 app.quit）',
+      !/if \(IS_UNINSTALL\)[\s\S]{0,500}runUninstaller\(\)[\s\S]{0,200}app\.quit\(\)/.test(indexSrc));
+    P('窗口 closed / 取消按钮 / 完成对话框都有 app.exit(0)',
+      /win\.on\('closed'[\s\S]{0,500}app\.exit\(0\)/.test(indexSrc)
+      && /:cancel`[\s\S]{0,200}app\.exit\(0\)/.test(indexSrc)
+      && /showMessageBox[\s\S]{0,900}app\.exit\(0\)/.test(indexSrc));
     P('有独立的 uninstall-preload.js', fs.existsSync(path.join(ROOT, 'src', 'main', 'uninstall-preload.js')));
     P('preload 只暴露三个方法', /qclUninstall/.test(preloadSrc) && /run\(/.test(preloadSrc) && /cancel\(/.test(preloadSrc) && /onProgress\(/.test(preloadSrc));
   }

@@ -36,6 +36,9 @@ namespace QclSetup
     {
         internal const string ProductName = "Quanta Craft Launcher PC";
         internal const string ProductShort = "QCL";
+        // ★ 2026-12-27：原来写死 "1.0.0"，安装界面与注册表 DisplayVersion 一直停在 1.0.0。
+        //   现在 make-installer.ps1 会在编译前把这一行里的版本号替换成 -Version 参数（生成到 _work 里的副本）。
+        //   直接编译本文件时仍兜底 1.0.0。
         internal const string Version = "1.0.0";
         internal const string Publisher = "Rod123456";
 

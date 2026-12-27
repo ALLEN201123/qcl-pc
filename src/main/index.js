@@ -168,16 +168,29 @@ async function runUninstaller() {
     this.disabled = true;
     document.getElementById('cancel').disabled = true;
     document.getElementById('status').textContent = '正在卸载…';
-    window.qclUninstall.run({
-      removeProgram: true,
-      removeData: delData,
-      removeCache: picked('cache')
-    });
+    try {
+      const p = window.qclUninstall.run({
+        removeProgram: true,
+        removeData: delData,
+        removeCache: picked('cache')
+      });
+      if (p && typeof p.catch === 'function') {
+        p.catch(function (err) {
+          document.getElementById('status').textContent = '卸载出错：' + String((err && err.message) || err);
+          document.getElementById('cancel').disabled = false;
+		});
+      }
+    } catch (err) {
+      document.getElementById('status').textContent = '卸载出错：' + String((err && err.message) || err);
+      document.getElementById('cancel').disabled = false;
+    }
   });
 
-  window.qclUninstall.onProgress(function (msg) {
-    document.getElementById('status').textContent = msg;
-  });
+  if (window.qclUninstall && typeof window.qclUninstall.onProgress === 'function') {
+    window.qclUninstall.onProgress(function (msg) {
+      document.getElementById('status').textContent = msg;
+    });
+  }
 
   render();
 </script>
@@ -266,7 +279,29 @@ async function runUninstaller() {
     }
   });
 
+  /**
+   * ★★★★★ 2026-12-27 修「刚打开卸载程序就崩溃/闪退」（用户反馈：有人说卸载程序是个垃圾）。
+   *
+   * ## 根因
+   *
+   * 这里原来在 `runUninstaller()` 返回后**立刻 `app.quit()`**。
+   * 而 `runUninstaller()` 只在最后 `await win.loadURL(...)` 之后返回 —— 不是等窗口被用户关闭。
+   * 于是 `loadURL` 一 resolve，卸载窗口刚创建出来就被 `app.quit()` 关掉，整个进程 ~2 秒内
+   * 以退出码 0 结束：用户看到的就是「刚打开就崩溃/没了」。
+   * （另外 preload 的 `ipcRenderer.invoke` 在窗口被立刻销毁时会 reject，内联页面里
+   *   `window.qclUninstall.onProgress` 在没有 preload 时就抛 TypeError → 白屏，也像崩溃。）
+   *
+   * ## 修法
+   *
+   * 卸载模式下**不再由这里 quit**：窗口的生命周期交给窗口自己 ——
+   *   · 用户点「取消」→ 取消按钮的 IPC 里 `app.exit(0)`；
+   *   · 用户关窗口 → `win.on('closed')` 里 `app.exit(0)`；
+   *   · 卸载完成 → 结果对话框点确定后 `app.exit(0)`。
+   * 这里只负责把窗口创建出来并等它加载完；加载失败才报错并退出。
+   * 同时 `runUninstaller()` 返回 window 对象，方便调用方检查。
+   */
   await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+  return win;
 }
 
 /**
@@ -469,7 +504,9 @@ let HOME_DIR = null;
 const USER_DATA = configureUserData();
 
 // 单实例：第二次启动时把已有窗口拉到前面，不要开两个
-const gotLock = app.requestSingleInstanceLock();
+// ★ 2026-12-27：卸载模式（--uninstall）不参与单实例锁 —— 主程序开着时用户去「应用」里点卸载，
+//   以前第二个进程拿不到锁直接 app.quit() 静默退出（表现也是「刚打开卸载程序就没了」）。
+const gotLock = IS_UNINSTALL ? true : app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
@@ -489,11 +526,14 @@ if (!gotLock) {
     // ★ --uninstall：只开卸载窗口，不启动主界面
     if (IS_UNINSTALL) {
       try {
+        // ★ 2026-12-27：await 的只是「窗口已加载」；**不要在这里 app.quit()**，
+        //   否则窗口刚显示就被关掉（「刚打开卸载程序就闪退」）。
+        //   退出由取消按钮 / 关闭窗口 / 完成对话框各自调用 app.exit(0)。
         await runUninstaller();
       } catch (err) {
         dialog.showErrorBox('卸载出错', String((err && err.message) || err));
+        app.exit(1);
       }
-      app.quit();
       return;
     }
 
